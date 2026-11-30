@@ -18,14 +18,6 @@ jobs:
           java-version: '17'
           distribution: 'temurin'
 
-      - name: Setup Android SDK
-        uses: android-actions/setup-android@v3
-
-      - name: Setup Gradle
-        uses: gradle/actions/setup-gradle@v3
-        with:
-          gradle-version: '8.4'
-
       - name: Generate and Build APK
         run: |
           mkdir -p app/src/main/java/com/remoon/smartglass
@@ -89,7 +81,6 @@ jobs:
           dependencies {
               implementation 'androidx.appcompat:appcompat:1.6.1'
               implementation 'androidx.webkit:webkit:1.10.0'
-              implementation 'androidx.media:media:1.7.0'
           }
           EOF
 
@@ -744,8 +735,7 @@ jobs:
           </html>
           EOF
 
-          gradle wrapper --gradle-version 8.4
-          ./gradlew assembleDebug
+          gradle assembleDebug
 
       - name: Upload APK
         uses: actions/upload-artifact@v4
