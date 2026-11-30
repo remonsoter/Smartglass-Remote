@@ -44,7 +44,7 @@ jobs:
 
           cat << 'EOF' > build.gradle
           plugins {
-              id 'com.android.application' version '8.2.2' apply false
+              id 'com.android.application' version '8.7.3' apply false
           }
           EOF
 
@@ -60,11 +60,11 @@ jobs:
           }
           android {
               namespace 'com.remoon.smartglass'
-              compileSdk 34
+              compileSdk 35
               defaultConfig {
                   applicationId "com.remoon.smartglass"
                   minSdk 26
-                  targetSdk 34
+                  targetSdk 35
                   versionCode 1
                   versionName "1.0"
               }
@@ -79,8 +79,8 @@ jobs:
               }
           }
           dependencies {
-              implementation 'androidx.appcompat:appcompat:1.6.1'
-              implementation 'androidx.webkit:webkit:1.10.0'
+              implementation 'androidx.appcompat:appcompat:1.7.0'
+              implementation 'androidx.webkit:webkit:1.12.1'
           }
           EOF
 
@@ -735,7 +735,8 @@ jobs:
           </html>
           EOF
 
-          gradle assembleDebug
+          gradle wrapper --gradle-version 8.9
+          ./gradlew assembleDebug
 
       - name: Upload APK
         uses: actions/upload-artifact@v4
