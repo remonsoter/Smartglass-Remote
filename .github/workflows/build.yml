@@ -1,4 +1,4 @@
-name: Build SmartGlass Remote Real APK
+name: Build SmartGlass Remote Pro v3
 
 on:
   workflow_dispatch:
@@ -18,7 +18,7 @@ jobs:
           java-version: '17'
           distribution: 'temurin'
 
-      - name: Generate and Build Real APK
+      - name: Generate and Build Pro APK
         run: |
           mkdir -p app/src/main/java/com/remoon/smartglass
           mkdir -p app/src/main/assets
@@ -62,10 +62,10 @@ jobs:
               compileSdk 35
               defaultConfig {
                   applicationId "com.remoon.smartglass"
-                  minSdk 26
+                  minSdk 28
                   targetSdk 35
-                  versionCode 2
-                  versionName "2.0"
+                  versionCode 3
+                  versionName "3.0"
               }
               buildTypes {
                   release {
@@ -94,9 +94,13 @@ jobs:
               <uses-permission android:name="android.permission.INTERNET" />
               <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
               <uses-permission android:name="android.permission.ACCESS_WIFI_STATE" />
-              <uses-permission android:name="android.permission.TRANSMIT_IR" />
               <uses-permission android:name="android.permission.RECORD_AUDIO" />
               <uses-permission android:name="android.permission.VIBRATE" />
+              <uses-permission android:name="android.permission.BLUETOOTH" />
+              <uses-permission android:name="android.permission.BLUETOOTH_ADMIN" />
+              <uses-permission android:name="android.permission.BLUETOOTH_CONNECT" />
+              <uses-permission android:name="android.permission.BLUETOOTH_SCAN" />
+              <uses-permission android:name="android.permission.BLUETOOTH_ADVERTISE" />
 
               <application
                   android:allowBackup="true"
@@ -122,10 +126,16 @@ jobs:
 
           import android.Manifest;
           import android.app.Activity;
+          import android.bluetooth.BluetoothAdapter;
+          import android.bluetooth.BluetoothDevice;
+          import android.bluetooth.BluetoothHidDevice;
+          import android.bluetooth.BluetoothHidDeviceAppSdpSettings;
+          import android.bluetooth.BluetoothManager;
+          import android.bluetooth.BluetoothProfile;
           import android.content.Context;
           import android.content.Intent;
           import android.content.pm.PackageManager;
-          import android.hardware.ConsumerIrManager;
+          import android.os.Build;
           import android.os.Bundle;
           import android.os.VibrationEffect;
           import android.os.Vibrator;
@@ -137,85 +147,130 @@ jobs:
           import android.webkit.WebViewClient;
           import dadb.AdbKeyPair;
           import dadb.Dadb;
+          import java.io.ByteArrayOutputStream;
           import java.io.File;
           import java.io.OutputStream;
           import java.net.InetSocketAddress;
           import java.net.Socket;
+          import java.nio.charset.StandardCharsets;
           import java.util.ArrayList;
           import java.util.HashMap;
+          import java.util.List;
           import java.util.Map;
+          import java.util.Set;
           import java.util.concurrent.ExecutorService;
           import java.util.concurrent.Executors;
 
           public class MainActivity extends Activity {
               private WebView webView;
-              private ConsumerIrManager irManager;
               private Vibrator vibrator;
-              private final ExecutorService executor = Executors.newSingleThreadExecutor();
+              private final ExecutorService adbExecutor = Executors.newSingleThreadExecutor();
+              private final ExecutorService scoopExecutor = Executors.newSingleThreadExecutor();
+              private final ExecutorService btExecutor = Executors.newSingleThreadExecutor();
+
               private Dadb adbClient;
               private String connectedIp = "";
+
+              private BluetoothAdapter btAdapter;
+              private BluetoothHidDevice hidDevice;
+              private BluetoothDevice hidHost;
+
               private static final int VOICE_REQ_CODE = 1001;
-              private static final Map<String, Integer> TIGER_NEC_CODES = new HashMap<>();
+              private static final Map<String, Integer> GMSCREEN_KEYS = new HashMap<>();
+
+              // Standard HID Mouse Descriptor (Report ID 1: 3 buttons, X, Y, Wheel)
+              private static final byte[] MOUSE_REPORT_DESC = new byte[] {
+                  (byte) 0x05, (byte) 0x01, // Usage Page (Generic Desktop)
+                  (byte) 0x09, (byte) 0x02, // Usage (Mouse)
+                  (byte) 0xA1, (byte) 0x01, // Collection (Application)
+                  (byte) 0x85, (byte) 0x01, //   Report ID (1)
+                  (byte) 0x09, (byte) 0x01, //   Usage (Pointer)
+                  (byte) 0xA1, (byte) 0x00, //   Collection (Physical)
+                  (byte) 0x05, (byte) 0x09, //     Usage Page (Button)
+                  (byte) 0x19, (byte) 0x01, //     Usage Minimum (1)
+                  (byte) 0x29, (byte) 0x03, //     Usage Maximum (3)
+                  (byte) 0x15, (byte) 0x00, //     Logical Minimum (0)
+                  (byte) 0x25, (byte) 0x01, //     Logical Maximum (1)
+                  (byte) 0x95, (byte) 0x03, //     Report Count (3)
+                  (byte) 0x75, (byte) 0x01, //     Report Size (1)
+                  (byte) 0x81, (byte) 0x02, //     Input (Data, Var, Abs)
+                  (byte) 0x95, (byte) 0x01, //     Report Count (1)
+                  (byte) 0x75, (byte) 0x05, //     Report Size (5)
+                  (byte) 0x81, (byte) 0x01, //     Input (Const)
+                  (byte) 0x05, (byte) 0x01, //     Usage Page (Generic Desktop)
+                  (byte) 0x09, (byte) 0x30, //     Usage (X)
+                  (byte) 0x09, (byte) 0x31, //     Usage (Y)
+                  (byte) 0x09, (byte) 0x38, //     Usage (Wheel)
+                  (byte) 0x15, (byte) 0x81, //     Logical Minimum (-127)
+                  (byte) 0x25, (byte) 0x7F, //     Logical Maximum (127)
+                  (byte) 0x75, (byte) 0x08, //     Report Size (8)
+                  (byte) 0x95, (byte) 0x03, //     Report Count (3)
+                  (byte) 0x81, (byte) 0x06, //     Input (Data, Var, Rel)
+                  (byte) 0xC0,              //   End Collection
+                  (byte) 0xC0               // End Collection
+              };
 
               static {
-                  TIGER_NEC_CODES.put("POWER", 0x0A);
-                  TIGER_NEC_CODES.put("MUTE", 0x0C);
-                  TIGER_NEC_CODES.put("1", 0x01);
-                  TIGER_NEC_CODES.put("2", 0x02);
-                  TIGER_NEC_CODES.put("3", 0x03);
-                  TIGER_NEC_CODES.put("4", 0x04);
-                  TIGER_NEC_CODES.put("5", 0x05);
-                  TIGER_NEC_CODES.put("6", 0x06);
-                  TIGER_NEC_CODES.put("7", 0x07);
-                  TIGER_NEC_CODES.put("8", 0x08);
-                  TIGER_NEC_CODES.put("9", 0x09);
-                  TIGER_NEC_CODES.put("0", 0x00);
-                  TIGER_NEC_CODES.put("RECALL", 0x0E);
-                  TIGER_NEC_CODES.put("INFO", 0x1F);
-                  TIGER_NEC_CODES.put("EPG", 0x1E);
-                  TIGER_NEC_CODES.put("MENU", 0x1A);
-                  TIGER_NEC_CODES.put("EXIT", 0x1B);
-                  TIGER_NEC_CODES.put("UP", 0x11);
-                  TIGER_NEC_CODES.put("DOWN", 0x15);
-                  TIGER_NEC_CODES.put("LEFT", 0x12);
-                  TIGER_NEC_CODES.put("RIGHT", 0x14);
-                  TIGER_NEC_CODES.put("OK", 0x13);
-                  TIGER_NEC_CODES.put("VOL_UP", 0x18);
-                  TIGER_NEC_CODES.put("VOL_DOWN", 0x19);
-                  TIGER_NEC_CODES.put("CH_UP", 0x16);
-                  TIGER_NEC_CODES.put("CH_DOWN", 0x17);
-                  TIGER_NEC_CODES.put("PG_UP", 0x40);
-                  TIGER_NEC_CODES.put("PG_DOWN", 0x41);
-                  TIGER_NEC_CODES.put("FAV", 0x1C);
-                  TIGER_NEC_CODES.put("SAT", 0x1D);
-                  TIGER_NEC_CODES.put("AUDIO", 0x44);
-                  TIGER_NEC_CODES.put("SUBT", 0x45);
-                  TIGER_NEC_CODES.put("TXT", 0x46);
-                  TIGER_NEC_CODES.put("TV_R", 0x47);
-                  TIGER_NEC_CODES.put("FIND", 0x48);
-                  TIGER_NEC_CODES.put("F1", 0x49);
-                  TIGER_NEC_CODES.put("VOD", 0x4A);
-                  TIGER_NEC_CODES.put("IP", 0x4B);
-                  TIGER_NEC_CODES.put("USB", 0x4C);
-                  TIGER_NEC_CODES.put("APPS", 0x4D);
-                  TIGER_NEC_CODES.put("RED", 0x50);
-                  TIGER_NEC_CODES.put("GREEN", 0x51);
-                  TIGER_NEC_CODES.put("YELLOW", 0x52);
-                  TIGER_NEC_CODES.put("BLUE", 0x53);
-                  TIGER_NEC_CODES.put("REC", 0x54);
-                  TIGER_NEC_CODES.put("PLAY_PAUSE", 0x55);
-                  TIGER_NEC_CODES.put("STOP", 0x56);
+                  // Standard G-MScreen / Sunplus / GX STB Key Values
+                  GMSCREEN_KEYS.put("0", 0);
+                  GMSCREEN_KEYS.put("1", 1);
+                  GMSCREEN_KEYS.put("2", 2);
+                  GMSCREEN_KEYS.put("3", 3);
+                  GMSCREEN_KEYS.put("4", 4);
+                  GMSCREEN_KEYS.put("5", 5);
+                  GMSCREEN_KEYS.put("6", 6);
+                  GMSCREEN_KEYS.put("7", 7);
+                  GMSCREEN_KEYS.put("8", 8);
+                  GMSCREEN_KEYS.put("9", 9);
+                  GMSCREEN_KEYS.put("POWER", 10);
+                  GMSCREEN_KEYS.put("MUTE", 12);
+                  GMSCREEN_KEYS.put("RECALL", 14);
+                  GMSCREEN_KEYS.put("UP", 17);
+                  GMSCREEN_KEYS.put("LEFT", 18);
+                  GMSCREEN_KEYS.put("OK", 19);
+                  GMSCREEN_KEYS.put("RIGHT", 20);
+                  GMSCREEN_KEYS.put("DOWN", 21);
+                  GMSCREEN_KEYS.put("CH_UP", 22);
+                  GMSCREEN_KEYS.put("CH_DOWN", 23);
+                  GMSCREEN_KEYS.put("VOL_UP", 24);
+                  GMSCREEN_KEYS.put("VOL_DOWN", 25);
+                  GMSCREEN_KEYS.put("MENU", 26);
+                  GMSCREEN_KEYS.put("EXIT", 27);
+                  GMSCREEN_KEYS.put("FAV", 28);
+                  GMSCREEN_KEYS.put("SAT", 29);
+                  GMSCREEN_KEYS.put("EPG", 30);
+                  GMSCREEN_KEYS.put("INFO", 31);
+                  GMSCREEN_KEYS.put("PG_UP", 32);
+                  GMSCREEN_KEYS.put("PG_DOWN", 33);
+                  GMSCREEN_KEYS.put("AUDIO", 34);
+                  GMSCREEN_KEYS.put("SUBT", 35);
+                  GMSCREEN_KEYS.put("TXT", 36);
+                  GMSCREEN_KEYS.put("TV_R", 37);
+                  GMSCREEN_KEYS.put("FIND", 38);
+                  GMSCREEN_KEYS.put("F1", 39);
+                  GMSCREEN_KEYS.put("RED", 40);
+                  GMSCREEN_KEYS.put("GREEN", 41);
+                  GMSCREEN_KEYS.put("YELLOW", 42);
+                  GMSCREEN_KEYS.put("BLUE", 43);
+                  GMSCREEN_KEYS.put("VOD", 44);
+                  GMSCREEN_KEYS.put("IP", 45);
+                  GMSCREEN_KEYS.put("USB", 46);
+                  GMSCREEN_KEYS.put("APPS", 47);
+                  GMSCREEN_KEYS.put("REC", 48);
+                  GMSCREEN_KEYS.put("PLAY_PAUSE", 49);
+                  GMSCREEN_KEYS.put("STOP", 50);
               }
 
               @Override
               protected void onCreate(Bundle savedInstanceState) {
                   super.onCreate(savedInstanceState);
-                  if (checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
-                      requestPermissions(new String[]{Manifest.permission.RECORD_AUDIO}, 200);
-                  }
+                  requestNeededPermissions();
 
-                  irManager = (ConsumerIrManager) getSystemService(Context.CONSUMER_IR_SERVICE);
                   vibrator = (Vibrator) getSystemService(Context.VIBRATOR_SERVICE);
+                  BluetoothManager btManager = (BluetoothManager) getSystemService(Context.BLUETOOTH_SERVICE);
+                  if (btManager != null) {
+                      btAdapter = btManager.getAdapter();
+                  }
 
                   webView = new WebView(this);
                   setContentView(webView);
@@ -229,6 +284,24 @@ jobs:
                   webView.setWebChromeClient(new WebChromeClient());
                   webView.addJavascriptInterface(new NativeBridge(), "AndroidBridge");
                   webView.loadUrl("file:///android_asset/index.html");
+              }
+
+              private void requestNeededPermissions() {
+                  List<String> perms = new ArrayList<>();
+                  if (checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
+                      perms.add(Manifest.permission.RECORD_AUDIO);
+                  }
+                  if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                      if (checkSelfPermission(Manifest.permission.BLUETOOTH_CONNECT) != PackageManager.PERMISSION_GRANTED) {
+                          perms.add(Manifest.permission.BLUETOOTH_CONNECT);
+                      }
+                      if (checkSelfPermission(Manifest.permission.BLUETOOTH_ADVERTISE) != PackageManager.PERMISSION_GRANTED) {
+                          perms.add(Manifest.permission.BLUETOOTH_ADVERTISE);
+                      }
+                  }
+                  if (!perms.isEmpty()) {
+                      requestPermissions(perms.toArray(new String[0]), 200);
+                  }
               }
 
               private void notifyJs(String msg) {
@@ -248,29 +321,80 @@ jobs:
                       AdbKeyPair.generate(privKey, pubKey);
                   }
                   AdbKeyPair keyPair = AdbKeyPair.read(privKey, pubKey);
-                  notifyJs("جاري الاتصال بشاشة Fresh (" + ip + ")... وافق على الشاشة لو ظهرت رسالة");
                   adbClient = Dadb.create(ip, 5555, keyPair);
                   connectedIp = ip;
-                  notifyJs("متصل بنجاح بشاشة Fresh (" + ip + ")");
                   return adbClient;
               }
 
-              private int[] buildNecPattern(int address, int command) {
-                  int[] pattern = new int[68];
-                  int idx = 0;
-                  pattern[idx++] = 9000;
-                  pattern[idx++] = 4500;
-                  long frame = ((long) (address & 0xFF))
-                          | (((long) ((~address) & 0xFF)) << 8)
-                          | (((long) (command & 0xFF)) << 16)
-                          | (((long) ((~command) & 0xFF)) << 24);
-                  for (int i = 0; i < 32; i++) {
-                      pattern[idx++] = 560;
-                      pattern[idx++] = ((frame >> i) & 1L) == 1L ? 1690 : 560;
+              private void initBluetoothHid() {
+                  try {
+                      if (btAdapter == null || !btAdapter.isEnabled()) {
+                          notifyJs("افتح البلوتوث على الموبايل أولاً لتشغيل الماوس");
+                          return;
+                      }
+                      btAdapter.getProfileProxy(this, new BluetoothProfile.ServiceListener() {
+                          @Override
+                          public void onServiceConnected(int profile, BluetoothProfile proxy) {
+                              if (profile == BluetoothProfile.HID_DEVICE) {
+                                  hidDevice = (BluetoothHidDevice) proxy;
+                                  BluetoothHidDeviceAppSdpSettings sdp = new BluetoothHidDeviceAppSdpSettings(
+                                          "SmartGlass Mouse", "Wireless Mouse for TV", "SmartGlass",
+                                          BluetoothHidDevice.SUBCLASS1_MOUSE, MOUSE_REPORT_DESC);
+                                  try {
+                                      hidDevice.registerApp(sdp, null, null, btExecutor, new BluetoothHidDevice.Callback() {
+                                          @Override
+                                          public void onAppStatusChanged(BluetoothDevice pluggedDevice, boolean registered) {
+                                              if (registered) {
+                                                  notifyJs("الماوس البلوتوث جاهز • جاري الاتصال بالشاشة المقترنة...");
+                                                  connectPairedTv();
+                                              }
+                                          }
+
+                                          @Override
+                                          public void onConnectionStateChanged(BluetoothDevice device, int state) {
+                                              if (state == BluetoothProfile.STATE_CONNECTED) {
+                                                  hidHost = device;
+                                                  notifyJs("تم ربط ماوس البلوتوث بنجاح مع: " + device.getName());
+                                              } else if (state == BluetoothProfile.STATE_DISCONNECTED) {
+                                                  hidHost = null;
+                                                  notifyJs("تم فصل ماوس البلوتوث");
+                                              }
+                                          }
+                                      });
+                                  } catch (SecurityException se) {
+                                      notifyJs("يرجى منح إذن البلوتوث للتطبيق من إعدادات الموبايل");
+                                  }
+                              }
+                          }
+
+                          @Override
+                          public void onServiceDisconnected(int profile) {
+                              hidDevice = null;
+                              hidHost = null;
+                          }
+                      }, BluetoothProfile.HID_DEVICE);
+                  } catch (Exception e) {
+                      notifyJs("خطأ في تهيئة البلوتوث: " + e.getMessage());
                   }
-                  pattern[idx++] = 560;
-                  pattern[idx] = 40000;
-                  return pattern;
+              }
+
+              private void connectPairedTv() {
+                  try {
+                      if (btAdapter == null || hidDevice == null) return;
+                      Set<BluetoothDevice> paired = btAdapter.getBondedDevices();
+                      for (BluetoothDevice d : paired) {
+                          String name = d.getName() != null ? d.getName().toLowerCase() : "";
+                          if (name.contains("fresh") || name.contains("tv") || name.contains("google") || name.contains("android")) {
+                              hidDevice.connect(d);
+                              return;
+                          }
+                      }
+                      if (!paired.isEmpty()) {
+                          hidDevice.connect(paired.iterator().next());
+                      } else {
+                          notifyJs("اقرن الموبايل بشاشة Fresh من إعدادات البلوتوث أولاً");
+                      }
+                  } catch (SecurityException ignored) {}
               }
 
               public class NativeBridge {
@@ -283,39 +407,71 @@ jobs:
 
                   @JavascriptInterface
                   public void sendAdbShell(String ip, String shellCmd) {
-                      executor.execute(() -> {
+                      adbExecutor.execute(() -> {
                           try {
                               Dadb adb = getAdb(ip);
                               adb.shell(shellCmd);
-                              notifyJs("تم التنفيذ على Fresh: " + shellCmd);
+                              notifyJs("Fresh (" + ip + "): تم التنفيذ");
                           } catch (Exception e) {
                               adbClient = null;
-                              notifyJs("فشل الاتصال بـ Fresh: تأكد من تفعيل Network Debugging على " + ip);
+                              notifyJs("فشل الاتصال بـ Fresh على " + ip);
                           }
                       });
                   }
 
                   @JavascriptInterface
-                  public void sendScoopControl(String ip, String key) {
-                      if (irManager != null && irManager.hasIrEmitter()) {
-                          Integer code = TIGER_NEC_CODES.get(key);
-                          if (code != null) {
-                              irManager.transmit(38000, buildNecPattern(0x00, code));
-                              notifyJs("تم إرسال أمر IR حقيقي للريسيفر: " + key);
-                          }
-                      } else {
-                          notifyJs("تنبيه: الهاتف لا يدعم IR، جاري المحاولة عبر الشبكة...");
-                      }
-
-                      executor.execute(() -> {
+                  public void sendGMScreenKey(String ip, String keyName) {
+                      scoopExecutor.execute(() -> {
+                          Integer keyVal = GMSCREEN_KEYS.get(keyName);
+                          if (keyVal == null) return;
                           try (Socket socket = new Socket()) {
-                              socket.connect(new InetSocketAddress(ip, 20000), 1200);
+                              socket.connect(new InetSocketAddress(ip, 20000), 1500);
+                              String xml = "<?xml version='1.0' encoding='UTF-8' standalone='yes' ?>"
+                                      + "<Command request=\"1040\"><parm><key_value>"
+                                      + keyVal
+                                      + "</key_value></parm></Command>";
+                              byte[] xmlBytes = xml.getBytes(StandardCharsets.UTF_8);
+                              String header = String.format("GCDH%06d", xmlBytes.length);
+                              ByteArrayOutputStream packet = new ByteArrayOutputStream();
+                              packet.write(header.getBytes(StandardCharsets.UTF_8));
+                              packet.write(xmlBytes);
+
                               OutputStream out = socket.getOutputStream();
-                              String xmlCmd = "<Command><Type>Key</Type><Value>" + key + "</Value></Command>\n";
-                              out.write(xmlCmd.getBytes("UTF-8"));
+                              out.write(packet.toByteArray());
                               out.flush();
-                          } catch (Exception ignored) {}
+                              notifyJs("Scoop (" + ip + "): تم إرسال " + keyName);
+                          } catch (Exception e) {
+                              notifyJs("تعذر الاتصال بريسيفر Scoop على " + ip + ":20000");
+                          }
                       });
+                  }
+
+                  @JavascriptInterface
+                  public void connectBtMouse() {
+                      runOnUiThread(() -> initBluetoothHid());
+                  }
+
+                  @JavascriptInterface
+                  public void moveBtMouse(int dx, int dy) {
+                      if (hidDevice != null && hidHost != null) {
+                          byte bx = (byte) Math.max(-127, Math.min(127, dx));
+                          byte by = (byte) Math.max(-127, Math.min(127, dy));
+                          try {
+                              hidDevice.sendReport(hidHost, 1, new byte[]{0, bx, by, 0});
+                          } catch (SecurityException ignored) {}
+                      }
+                  }
+
+                  @JavascriptInterface
+                  public void clickBtMouse(int btnMask) {
+                      if (hidDevice != null && hidHost != null) {
+                          try {
+                              hidDevice.sendReport(hidHost, 1, new byte[]{(byte) btnMask, 0, 0, 0});
+                              hidDevice.sendReport(hidHost, 1, new byte[]{0, 0, 0, 0});
+                          } catch (SecurityException ignored) {}
+                      } else {
+                          notifyJs("اضغط (ربط ماوس البلوتوث) أولاً");
+                      }
                   }
 
                   @JavascriptInterface
@@ -352,101 +508,118 @@ jobs:
           <head>
           <meta charset="UTF-8">
           <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
-          <title>SmartGlass Remote</title>
+          <title>SmartGlass Remote Pro</title>
           <style>
             :root {
-              --bg: #070b14;
-              --glass: rgba(255, 255, 255, 0.06);
-              --glass-border: rgba(255, 255, 255, 0.14);
+              --bg-grad: radial-gradient(circle at 15% 10%, #172554 0%, #090d16 45%, #05070d 100%);
+              --glass: rgba(255, 255, 255, 0.07);
+              --glass-strong: rgba(255, 255, 255, 0.12);
+              --glass-border: rgba(255, 255, 255, 0.16);
+              --glass-shadow: 0 8px 32px rgba(0, 0, 0, 0.45);
               --text: #f8fafc;
               --muted: #94a3b8;
-              --cyan: #22d3ee;
-              --purple: #a855f7;
-              --emerald: #10b981;
-              --amber: #f59e0b;
-              --rose: #f43f5e;
+              --cyan: #38bdf8;
+              --purple: #c084fc;
+              --emerald: #34d399;
+              --amber: #fbbf24;
+              --rose: #fb7185;
+              --dock-bg: rgba(9, 13, 22, 0.85);
             }
             body.light-mode {
-              --bg: #eef2f6;
-              --glass: rgba(255, 255, 255, 0.72);
+              --bg-grad: radial-gradient(circle at 15% 10%, #dbeafe 0%, #f1f5f9 55%, #e2e8f0 100%);
+              --glass: rgba(255, 255, 255, 0.65);
+              --glass-strong: rgba(255, 255, 255, 0.88);
               --glass-border: rgba(15, 23, 42, 0.12);
+              --glass-shadow: 0 8px 24px rgba(15, 23, 42, 0.08);
               --text: #0f172a;
               --muted: #475569;
+              --cyan: #0284c7;
+              --dock-bg: rgba(241, 245, 249, 0.9);
             }
             * { box-sizing: border-box; -webkit-tap-highlight-color: transparent; user-select: none; }
             body {
-              margin: 0; background: var(--bg); color: var(--text);
-              font-family: system-ui, -apple-system, sans-serif;
+              margin: 0; background: var(--bg-grad); color: var(--text);
+              font-family: system-ui, -apple-system, BlinkMacSystemFont, sans-serif;
               height: 100vh; display: flex; flex-direction: column; overflow: hidden;
-              transition: background 0.3s, color 0.3s;
             }
             .glass {
               background: var(--glass);
-              backdrop-filter: blur(18px); -webkit-backdrop-filter: blur(18px);
+              backdrop-filter: blur(22px); -webkit-backdrop-filter: blur(22px);
               border: 1px solid var(--glass-border);
-              border-radius: 20px;
+              box-shadow: var(--glass-shadow);
+              border-radius: 22px;
             }
             .topbar {
-              padding: 10px 14px; display: flex; justify-content: space-between; align-items: center;
+              padding: 12px 16px; display: flex; justify-content: space-between; align-items: center;
               border-bottom: 1px solid var(--glass-border);
+              background: rgba(0, 0, 0, 0.15);
             }
             .tabs {
               display: grid; grid-template-columns: repeat(4, 1fr); gap: 6px;
-              margin: 8px 12px; padding: 4px; border-radius: 16px; background: var(--glass);
+              margin: 10px 14px 6px; padding: 5px; border-radius: 18px;
+              background: var(--glass); border: 1px solid var(--glass-border);
             }
             .tab-btn {
               border: none; background: transparent; color: var(--muted);
-              padding: 8px 4px; border-radius: 12px; font-weight: 700; font-size: 12px;
+              padding: 9px 4px; border-radius: 13px; font-weight: 700; font-size: 12px;
+              transition: all 0.2s ease;
             }
             .tab-btn.active {
-              background: rgba(34, 211, 238, 0.18); color: var(--cyan);
-              border: 1px solid rgba(34, 211, 238, 0.4);
+              background: linear-gradient(135deg, rgba(56, 189, 248, 0.28), rgba(192, 132, 252, 0.22));
+              color: var(--cyan); border: 1px solid rgba(56, 189, 248, 0.45);
+              box-shadow: 0 2px 10px rgba(56, 189, 248, 0.18);
             }
             .content {
-              flex: 1; overflow-y: auto; padding: 8px 12px 80px 12px;
+              flex: 1; overflow-y: auto; padding: 8px 14px 86px 14px;
             }
-            .page { display: none; animation: fadeIn 0.25s ease; }
+            .page { display: none; animation: fadeIn 0.2s ease; }
             .page.active { display: block; }
-            @keyframes fadeIn { from { opacity: 0; transform: translateY(6px); } to { opacity: 1; transform: translateY(0); } }
+            @keyframes fadeIn { from { opacity: 0; transform: translateY(4px); } to { opacity: 1; transform: translateY(0); } }
             .btn {
               border: 1px solid var(--glass-border); background: var(--glass); color: var(--text);
-              border-radius: 14px; padding: 12px 8px; font-weight: 700; font-size: 13px;
+              border-radius: 16px; padding: 13px 8px; font-weight: 700; font-size: 13px;
               display: flex; align-items: center; justify-content: center; gap: 6px;
-              transition: transform 0.1s;
+              box-shadow: 0 4px 12px rgba(0,0,0,0.15);
+              transition: transform 0.1s, background 0.15s;
             }
-            .btn:active { transform: scale(0.94); }
-            .grid-2 { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
-            .grid-3 { display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; }
-            .grid-4 { display: grid; grid-template-columns: repeat(4, 1fr); gap: 6px; }
+            .btn:active { transform: scale(0.93); background: var(--glass-strong); }
+            .grid-2 { display: grid; grid-template-columns: 1fr 1fr; gap: 9px; }
+            .grid-3 { display: grid; grid-template-columns: repeat(3, 1fr); gap: 9px; }
+            .grid-4 { display: grid; grid-template-columns: repeat(4, 1fr); gap: 7px; }
             .dpad-wrap {
-              display: grid; grid-template-columns: 56px 1fr 56px; gap: 10px; align-items: center; margin: 12px 0;
+              display: grid; grid-template-columns: 60px 1fr 60px; gap: 10px; align-items: center; margin: 14px 0;
             }
             .pill-col {
-              display: flex; flex-direction: column; justify-content: space-between; height: 170px;
-              border-radius: 28px; padding: 6px;
+              display: flex; flex-direction: column; justify-content: space-between; height: 178px;
+              border-radius: 30px; padding: 8px 4px;
             }
             .dpad {
-              width: 170px; height: 170px; border-radius: 50%; margin: 0 auto; position: relative;
+              width: 178px; height: 178px; border-radius: 50%; margin: 0 auto; position: relative;
               display: flex; align-items: center; justify-content: center;
+              background: radial-gradient(circle, rgba(255,255,255,0.1), rgba(255,255,255,0.03));
             }
             .ok-btn {
-              width: 66px; height: 66px; border-radius: 50%; background: rgba(34, 211, 238, 0.25);
-              border: 2px solid var(--cyan); color: var(--cyan); font-weight: 900; font-size: 16px;
+              width: 68px; height: 68px; border-radius: 50%;
+              background: linear-gradient(135deg, rgba(56, 189, 248, 0.3), rgba(192, 132, 252, 0.25));
+              border: 2px solid var(--cyan); color: var(--text); font-weight: 900; font-size: 16px;
+              box-shadow: 0 0 18px rgba(56, 189, 248, 0.35);
             }
-            .dir { position: absolute; background: none; border: none; color: var(--text); font-size: 18px; padding: 12px; }
+            .ok-btn:active { transform: scale(0.9); }
+            .dir { position: absolute; background: none; border: none; color: var(--text); font-size: 19px; padding: 12px; }
             .up { top: 4px; } .down { bottom: 4px; } .left { left: 6px; } .right { right: 6px; }
             .bottom-dock {
-              position: fixed; bottom: 0; left: 0; right: 0; padding: 8px 12px;
-              background: var(--bg); border-top: 1px solid var(--glass-border);
-              display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; z-index: 50;
+              position: fixed; bottom: 0; left: 0; right: 0; padding: 10px 14px;
+              background: var(--dock-bg); backdrop-filter: blur(20px); -webkit-backdrop-filter: blur(20px);
+              border-top: 1px solid var(--glass-border);
+              display: grid; grid-template-columns: repeat(3, 1fr); gap: 9px; z-index: 50;
             }
             .status-bar {
-              padding: 8px 12px; margin-bottom: 10px; font-size: 12px; color: var(--cyan);
-              display: flex; justify-content: space-between; align-items: center;
+              padding: 9px 14px; margin-bottom: 10px; font-size: 12px; color: var(--cyan);
+              display: flex; justify-content: space-between; align-items: center; border-radius: 14px;
             }
             input, select {
-              width: 100%; padding: 10px; border-radius: 12px; border: 1px solid var(--glass-border);
-              background: rgba(15, 23, 42, 0.6); color: #fff; margin-bottom: 8px; font-size: 13px;
+              width: 100%; padding: 11px; border-radius: 14px; border: 1px solid var(--glass-border);
+              background: rgba(15, 23, 42, 0.65); color: #fff; margin-bottom: 8px; font-size: 13px;
             }
             body.light-mode input, body.light-mode select { background: #fff; color: #0f172a; }
           </style>
@@ -454,13 +627,13 @@ jobs:
           <body>
             <div class="topbar">
               <div>
-                <strong style="font-size:15px;">SmartGlass Real v2.0</strong>
-                <div style="font-size:10px;color:var(--muted);">Fresh ADB: 192.168.1.4 | Scoop IR+TCP: 192.168.1.5</div>
+                <strong style="font-size:16px;letter-spacing:0.3px;">SmartGlass Pro</strong>
+                <div style="font-size:10px;color:var(--muted);">Fresh: 192.168.1.4 • Scoop: 192.168.1.5</div>
               </div>
-              <div style="display:flex;gap:6px;">
-                <button class="btn" style="padding:6px 10px;" onclick="triggerVoice()">🎤</button>
-                <button class="btn" style="padding:6px 10px;" onclick="toggleTheme()">🌓</button>
-                <button class="btn" style="padding:6px 10px;color:var(--rose);" onclick="sendKey(26)">⏻</button>
+              <div style="display:flex;gap:7px;">
+                <button class="btn" style="padding:7px 11px;" onclick="triggerVoice()">🎤</button>
+                <button class="btn" style="padding:7px 11px;" onclick="toggleTheme()">🌓</button>
+                <button class="btn" style="padding:7px 11px;color:var(--rose);border-color:rgba(251,113,133,0.4);" onclick="sendKey(26)">⏻</button>
               </div>
             </div>
 
@@ -471,15 +644,16 @@ jobs:
               <button class="tab-btn" onclick="switchTab(3)">الإعدادات</button>
             </div>
 
-            <div class="content" id="swipeArea">
+            <div class="content">
               <div class="glass status-bar">
-                <span id="statusText">جاهز • اضغط أي زرار لبدء ربط ADB / IR</span>
+                <span id="statusText">جاهز يا عمو ريمون • Liquid Glass v3.0</span>
               </div>
 
+              <!-- TAB 0: FRESH TV -->
               <div class="page active" id="page0">
-                <div class="grid-2" style="margin-bottom:8px;">
-                  <button class="btn" style="border-color:var(--purple);" onclick="runScene('SPOTIFY_HYMNS')">🎵 ترانيم سبوتيفاي + إطفاء الشاشة</button>
-                  <button class="btn" style="border-color:var(--amber);" onclick="runScene('YT_BIBLE')">📖 الإنجيل عشوائي + إطفاء الشاشة</button>
+                <div class="grid-2" style="margin-bottom:10px;">
+                  <button class="btn" style="border-color:rgba(192,132,252,0.5);" onclick="runScene('SPOTIFY_HYMNS')">🎵 ترانيم سبوتيفاي</button>
+                  <button class="btn" style="border-color:rgba(251,191,36,0.5);" onclick="runScene('YT_BIBLE')">📖 الإنجيل المسموع</button>
                 </div>
 
                 <div class="dpad-wrap">
@@ -502,10 +676,11 @@ jobs:
                   </div>
                 </div>
 
-                <div style="font-size:12px;color:var(--muted);margin:8px 0 6px;">اختصاراتي المخصصة:</div>
+                <div style="font-size:12px;color:var(--muted);margin:10px 0 6px;">اختصاراتي المخصصة:</div>
                 <div class="grid-2" id="customButtonsGrid"></div>
               </div>
 
+              <!-- TAB 1: SCOOP RECEIVER (G-MSCREEN WI-FI PROTOCOL) -->
               <div class="page" id="page1">
                 <div class="grid-4" style="margin-bottom:8px;">
                   <button class="btn" onclick="sendScoop('VOD')">VOD</button>
@@ -528,16 +703,6 @@ jobs:
                   <button class="btn" style="color:var(--amber);" onclick="sendScoop('EPG')">EPG</button>
                 </div>
                 <div class="grid-4" style="margin-bottom:8px;">
-                  <button class="btn" onclick="sendScoop('APPS')">APPS</button>
-                  <button class="btn" onclick="sendScoop('SAT')">SAT</button>
-                  <button class="btn" onclick="sendScoop('INFO')">INFO</button>
-                  <button class="btn" onclick="sendScoop('RECALL')">RECALL</button>
-                  <button class="btn" onclick="sendScoop('PG_UP')">PG+</button>
-                  <button class="btn" onclick="sendScoop('PG_DOWN')">PG-</button>
-                  <button class="btn" onclick="sendScoop('MENU')">MENU</button>
-                  <button class="btn" style="color:var(--rose);" onclick="sendScoop('EXIT')">EXIT</button>
-                </div>
-                <div class="grid-4" style="margin-bottom:8px;">
                   <button class="btn" onclick="sendScoop('VOL_UP')">VOL+</button>
                   <button class="btn" onclick="sendScoop('VOL_DOWN')">VOL-</button>
                   <button class="btn" onclick="sendScoop('CH_UP')">CH+</button>
@@ -549,13 +714,23 @@ jobs:
                 </div>
                 <div class="grid-2" style="margin-bottom:8px;">
                   <button class="btn" style="border-color:var(--cyan);color:var(--cyan);" onclick="sendScoop('OK')">OK (موافق)</button>
-                  <button class="btn" style="border-color:var(--rose);color:var(--rose);" onclick="sendScoop('POWER')">⏻ تشغيل/إيقاف</button>
+                  <button class="btn" style="border-color:var(--rose);color:var(--rose);" onclick="sendScoop('POWER')">⏻ باور الريسيفر</button>
                 </div>
                 <div class="grid-4" style="margin-bottom:8px;">
-                  <button class="btn" style="background:rgba(244,63,94,0.25);border-color:#f43f5e;" onclick="sendScoop('RED')">أحمر</button>
-                  <button class="btn" style="background:rgba(16,185,129,0.25);border-color:#10b981;" onclick="sendScoop('GREEN')">أخضر</button>
-                  <button class="btn" style="background:rgba(245,158,11,0.25);border-color:#f59e0b;" onclick="sendScoop('YELLOW')">أصفر</button>
-                  <button class="btn" style="background:rgba(59,130,246,0.25);border-color:#3b82f6;" onclick="sendScoop('BLUE')">أزرق</button>
+                  <button class="btn" onclick="sendScoop('APPS')">APPS</button>
+                  <button class="btn" onclick="sendScoop('SAT')">SAT</button>
+                  <button class="btn" onclick="sendScoop('INFO')">INFO</button>
+                  <button class="btn" onclick="sendScoop('RECALL')">RECALL</button>
+                  <button class="btn" onclick="sendScoop('PG_UP')">PG+</button>
+                  <button class="btn" onclick="sendScoop('PG_DOWN')">PG-</button>
+                  <button class="btn" onclick="sendScoop('MENU')">MENU</button>
+                  <button class="btn" style="color:var(--rose);" onclick="sendScoop('EXIT')">EXIT</button>
+                </div>
+                <div class="grid-4" style="margin-bottom:8px;">
+                  <button class="btn" style="background:rgba(244,63,94,0.22);border-color:#f43f5e;" onclick="sendScoop('RED')">أحمر</button>
+                  <button class="btn" style="background:rgba(16,185,129,0.22);border-color:#10b981;" onclick="sendScoop('GREEN')">أخضر</button>
+                  <button class="btn" style="background:rgba(245,158,11,0.22);border-color:#f59e0b;" onclick="sendScoop('YELLOW')">أصفر</button>
+                  <button class="btn" style="background:rgba(59,130,246,0.22);border-color:#3b82f6;" onclick="sendScoop('BLUE')">أزرق</button>
                 </div>
                 <div class="grid-4" style="margin-bottom:8px;">
                   <button class="btn" onclick="sendScoop('FAV')">FAV</button>
@@ -571,17 +746,19 @@ jobs:
                 </div>
               </div>
 
+              <!-- TAB 2: REAL BLUETOOTH HID MOUSE & MEDIA -->
               <div class="page" id="page2">
-                <div class="glass" id="touchpad" style="height:220px;display:flex;align-items:center;justify-content:center;flex-direction:column;margin-bottom:10px;touch-action:none;">
-                  <div style="font-size:28px;">🖱️</div>
-                  <div style="font-size:13px;color:var(--muted);margin-top:6px;">اسحب إصبعك للتحكم بالماوس على Fresh • اضغط للنقر</div>
+                <button class="btn" style="width:100%;margin-bottom:10px;background:rgba(56,189,248,0.18);border-color:var(--cyan);color:var(--cyan);" onclick="connectBtMouse()">🔵 ربط ماوس البلوتوث بشاشة Fresh</button>
+                <div class="glass" id="touchpad" style="height:240px;display:flex;align-items:center;justify-content:center;flex-direction:column;margin-bottom:10px;touch-action:none;">
+                  <div style="font-size:32px;">🖱️</div>
+                  <div style="font-size:13px;color:var(--muted);margin-top:8px;">حرّك إصبعك لتحريك السهم الحقيقي • اضغط للنقر</div>
                 </div>
                 <div class="grid-2" style="margin-bottom:10px;">
-                  <button class="btn" onclick="sendAdb('input tap 960 540')">نقر في منتصف الشاشة</button>
-                  <button class="btn" onclick="sendKey(4)">رجوع</button>
+                  <button class="btn" onclick="clickBt(1)">كليك شمال</button>
+                  <button class="btn" onclick="clickBt(2)">كليك يمين</button>
                 </div>
                 <div class="glass" style="padding:12px;">
-                  <div style="font-size:12px;margin-bottom:6px;">التحكم في الميديا والتقديم السريع</div>
+                  <div style="font-size:12px;color:var(--muted);margin-bottom:8px;">التحكم في الميديا (شاشة Fresh)</div>
                   <div class="grid-3">
                     <button class="btn" onclick="sendKey(89)">⏪ ترجيع</button>
                     <button class="btn" onclick="sendKey(85)">⏯ تشغيل/إيقاف</button>
@@ -590,14 +767,15 @@ jobs:
                 </div>
               </div>
 
+              <!-- TAB 3: STUDIO & SETTINGS -->
               <div class="page" id="page3">
-                <div class="glass" style="padding:12px;margin-bottom:10px;">
+                <div class="glass" style="padding:14px;margin-bottom:10px;">
                   <strong style="font-size:13px;color:var(--cyan);">🎨 استوديو تخصيص الأزرار</strong>
                   <input id="btnLabel" placeholder="اسم الزر (مثلاً: قناة CTV أو يوتيوب)" style="margin-top:8px;">
                   <select id="btnType" onchange="updateActionDropdown()">
                     <option value="APP">فتح تطبيق على شاشة Fresh</option>
                     <option value="CHANNEL">رقم قناة على ريسيفر Scoop</option>
-                    <option value="SYSTEM">أمر نظام حقيقي (ADB Shell)</option>
+                    <option value="SYSTEM">أمر نظام (ADB Shell)</option>
                   </select>
                   <select id="btnSystemSelect">
                     <option value="monkey -p com.google.android.youtube.tv 1">تطبيق YouTube</option>
@@ -607,30 +785,31 @@ jobs:
                   </select>
                   <input id="btnCustomVal" placeholder="أدخل رقم القناة (مثلاً: 112)" style="display:none;">
                   <select id="btnColor">
-                    <option value="#22d3ee">لون سماوي (Cyan)</option>
-                    <option value="#a855f7">لون بنفسجي (Purple)</option>
-                    <option value="#10b981">لون زمردي (Emerald)</option>
-                    <option value="#f59e0b">لون ذهبي (Amber)</option>
-                    <option value="#f43f5e">لون وردي (Rose)</option>
+                    <option value="#38bdf8">لون سماوي (Cyan)</option>
+                    <option value="#c084fc">لون بنفسجي (Purple)</option>
+                    <option value="#34d399">لون زمردي (Emerald)</option>
+                    <option value="#fbbf24">لون ذهبي (Amber)</option>
+                    <option value="#fb7185">لون وردي (Rose)</option>
                   </select>
-                  <button class="btn" style="width:100%;background:rgba(34,211,238,0.2);border-color:var(--cyan);" onclick="addCustomButton()">➕ إضافة / حفظ الزر</button>
+                  <button class="btn" style="width:100%;background:rgba(56,189,248,0.2);border-color:var(--cyan);" onclick="addCustomButton()">➕ إضافة / حفظ الزر</button>
                 </div>
 
-                <div class="glass" style="padding:12px;margin-bottom:10px;">
+                <div class="glass" style="padding:14px;margin-bottom:10px;">
                   <strong style="font-size:13px;">ترتيب وحذف الأزرار الحالية:</strong>
                   <div id="manageButtonsList" style="margin-top:8px;"></div>
                 </div>
 
-                <div class="glass" style="padding:12px;">
-                  <strong style="font-size:13px;color:var(--emerald);">⚙️ إعدادات الشبكة والأجهزة</strong>
+                <div class="glass" style="padding:14px;">
+                  <strong style="font-size:13px;color:var(--emerald);">⚙️ إعدادات الشبكة</strong>
                   <input id="freshIp" value="192.168.1.4" placeholder="IP شاشة Fresh" style="margin-top:8px;">
                   <input id="scoopIp" value="192.168.1.5" placeholder="IP ريسيفر Scoop">
-                  <button class="btn" style="width:100%;background:rgba(16,185,129,0.2);border-color:var(--emerald);" onclick="testFreshConnection()">🔌 اختبار وربط شاشة Fresh الآن</button>
+                  <button class="btn" style="width:100%;background:rgba(52,211,153,0.2);border-color:var(--emerald);" onclick="sendAdb('echo connected')">🔌 اختبار اتصال شاشة Fresh</button>
                 </div>
               </div>
             </div>
 
-            <div id="kbModal" class="glass" style="display:none;position:fixed;bottom:62px;left:12px;right:12px;padding:10px;z-index:60;background:rgba(15,23,42,0.95);">
+            <!-- FLOATING KEYBOARD MODAL -->
+            <div id="kbModal" class="glass" style="display:none;position:fixed;bottom:68px;left:14px;right:14px;padding:12px;z-index:60;background:rgba(15,23,42,0.96);">
               <div style="display:flex;gap:6px;">
                 <input id="tvTextInput" placeholder="اكتب النص لإرساله للشاشة..." style="margin:0;">
                 <button class="btn" style="background:var(--cyan);color:#000;" onclick="sendTextToTv()">إرسال</button>
@@ -638,6 +817,7 @@ jobs:
               </div>
             </div>
 
+            <!-- FIXED BOTTOM DOCK -->
             <div class="bottom-dock">
               <button class="btn" onclick="toggleKeyboard()">⌨️ الكيبورد</button>
               <button class="btn" onclick="sendKey(4)">↩️ رجوع</button>
@@ -645,37 +825,24 @@ jobs:
             </div>
 
           <script>
-            let currentTab = 0;
-            let startX = 0;
             const defaultButtons = [
-              { label: "تطبيق YouTube", type: "APP", val: "monkey -p com.google.android.youtube.tv 1", color: "#f43f5e" },
-              { label: "تطبيق Spotify", type: "APP", val: "monkey -p com.spotify.tv.android 1", color: "#10b981" },
-              { label: "إطفاء الشاشة", type: "SYSTEM", val: "input keyevent 223", color: "#a855f7" },
-              { label: "إعدادات الشاشة", type: "SYSTEM", val: "am start -a android.settings.SETTINGS", color: "#22d3ee" },
-              { label: "قناة 101", type: "CHANNEL", val: "101", color: "#f59e0b" },
-              { label: "قناة 112", type: "CHANNEL", val: "112", color: "#22d3ee" }
+              { label: "تطبيق YouTube", type: "APP", val: "monkey -p com.google.android.youtube.tv 1", color: "#fb7185" },
+              { label: "تطبيق Spotify", type: "APP", val: "monkey -p com.spotify.tv.android 1", color: "#34d399" },
+              { label: "إطفاء الشاشة", type: "SYSTEM", val: "input keyevent 223", color: "#c084fc" },
+              { label: "إعدادات الشاشة", type: "SYSTEM", val: "am start -a android.settings.SETTINGS", color: "#38bdf8" },
+              { label: "قناة 101", type: "CHANNEL", val: "101", color: "#fbbf24" },
+              { label: "قناة 112", type: "CHANNEL", val: "112", color: "#38bdf8" }
             ];
-            let buttons = JSON.parse(localStorage.getItem('smart_buttons_v2') || JSON.stringify(defaultButtons));
+            let buttons = JSON.parse(localStorage.getItem('smart_buttons_v3') || JSON.stringify(defaultButtons));
 
-            function vibrate() { if (window.AndroidBridge) AndroidBridge.vibrate(25); }
+            function vibrate() { if (window.AndroidBridge) AndroidBridge.vibrate(20); }
             function setStatus(msg) { document.getElementById('statusText').innerText = msg; }
 
             function switchTab(idx) {
               vibrate();
-              currentTab = idx;
               document.querySelectorAll('.tab-btn').forEach((b, i) => b.classList.toggle('active', i === idx));
               document.querySelectorAll('.page').forEach((p, i) => p.classList.toggle('active', i === idx));
             }
-
-            const swipeArea = document.getElementById('swipeArea');
-            swipeArea.addEventListener('touchstart', e => startX = e.touches[0].clientX);
-            swipeArea.addEventListener('touchend', e => {
-              let diff = e.changedTouches[0].clientX - startX;
-              if (Math.abs(diff) > 65) {
-                if (diff > 0 && currentTab > 0) switchTab(currentTab - 1);
-                else if (diff < 0 && currentTab < 3) switchTab(currentTab + 1);
-              }
-            });
 
             function toggleTheme() { vibrate(); document.body.classList.toggle('light-mode'); }
             function toggleKeyboard() {
@@ -691,9 +858,7 @@ jobs:
               if (window.AndroidBridge) AndroidBridge.sendAdbShell(ip, shellCmd);
             }
 
-            function sendKey(keyCode) {
-              sendAdb("input keyevent " + keyCode);
-            }
+            function sendKey(keyCode) { sendAdb("input keyevent " + keyCode); }
 
             function sendTextToTv() {
               const txt = document.getElementById('tvTextInput').value.trim();
@@ -707,12 +872,43 @@ jobs:
             function sendScoop(key) {
               vibrate();
               const ip = document.getElementById('scoopIp').value.trim();
-              if (window.AndroidBridge) AndroidBridge.sendScoopControl(ip, key);
+              if (window.AndroidBridge) AndroidBridge.sendGMScreenKey(ip, key);
             }
 
-            function testFreshConnection() {
-              sendAdb("echo connected");
+            function connectBtMouse() {
+              vibrate();
+              if (window.AndroidBridge) AndroidBridge.connectBtMouse();
             }
+
+            function clickBt(btnMask) {
+              vibrate();
+              if (window.AndroidBridge) AndroidBridge.clickBtMouse(btnMask);
+            }
+
+            // Real Bluetooth HID Touchpad Tracking
+            const tp = document.getElementById('touchpad');
+            let prevX = 0, prevY = 0, moved = false;
+            tp.addEventListener('touchstart', e => {
+              prevX = e.touches[0].clientX;
+              prevY = e.touches[0].clientY;
+              moved = false;
+            });
+            tp.addEventListener('touchmove', e => {
+              e.preventDefault();
+              const curX = e.touches[0].clientX;
+              const curY = e.touches[0].clientY;
+              const dx = Math.round((curX - prevX) * 1.8);
+              const dy = Math.round((curY - prevY) * 1.8);
+              if (Math.abs(dx) > 0 || Math.abs(dy) > 0) {
+                moved = true;
+                if (window.AndroidBridge) AndroidBridge.moveBtMouse(dx, dy);
+              }
+              prevX = curX;
+              prevY = curY;
+            }, { passive: false });
+            tp.addEventListener('touchend', () => {
+              if (!moved) clickBt(1);
+            });
 
             function runScene(scene) {
               if (scene === 'SPOTIFY_HYMNS') {
@@ -742,7 +938,7 @@ jobs:
                 sysSel.innerHTML = `
                   <option value="input keyevent 223">إطفاء الشاشة (Sleep)</option>
                   <option value="input keyevent 224">إيقاظ الشاشة (Wakeup)</option>
-                  <option value="input keyevent 178">تغيير مصدر الإدخال (Input/HDMI)</option>
+                  <option value="input keyevent 178">تغيير مصدر الإدخال (HDMI)</option>
                   <option value="am start -a android.settings.SETTINGS">فتح إعدادات الشاشة</option>`;
               }
             }
@@ -759,8 +955,7 @@ jobs:
                 el.onclick = () => {
                   vibrate();
                   if (b.type === 'CHANNEL') {
-                    const digits = b.val.split('');
-                    digits.forEach((d, idx) => setTimeout(() => sendScoop(d), idx * 350));
+                    b.val.split('').forEach((d, idx) => setTimeout(() => sendScoop(d), idx * 350));
                   } else {
                     sendAdb(b.val);
                   }
@@ -773,11 +968,11 @@ jobs:
                   <div style="display:flex;gap:4px;">
                     <button class="btn" style="padding:4px 8px;" onclick="moveBtn(${i},-1)">⬆️</button>
                     <button class="btn" style="padding:4px 8px;" onclick="moveBtn(${i},1)">⬇️</button>
-                    <button class="btn" style="padding:4px 8px;color:#f43f5e;" onclick="delBtn(${i})">✕</button>
+                    <button class="btn" style="padding:4px 8px;color:#fb7185;" onclick="delBtn(${i})">✕</button>
                   </div>`;
                 list.appendChild(row);
               });
-              localStorage.setItem('smart_buttons_v2', JSON.stringify(buttons));
+              localStorage.setItem('smart_buttons_v3', JSON.stringify(buttons));
             }
 
             function addCustomButton() {
@@ -801,24 +996,6 @@ jobs:
             }
 
             function delBtn(idx) { buttons.splice(idx, 1); renderButtons(); }
-
-            let lastX = 0, lastY = 0;
-            const tp = document.getElementById('touchpad');
-            tp.addEventListener('touchstart', e => {
-              lastX = e.touches[0].clientX;
-              lastY = e.touches[0].clientY;
-            });
-            tp.addEventListener('touchend', e => {
-              let dx = e.changedTouches[0].clientX - lastX;
-              let dy = e.changedTouches[0].clientY - lastY;
-              if (Math.abs(dx) < 10 && Math.abs(dy) < 10) {
-                sendKey(23);
-              } else if (Math.abs(dx) > Math.abs(dy)) {
-                sendKey(dx > 0 ? 22 : 21);
-              } else {
-                sendKey(dy > 0 ? 20 : 19);
-              }
-            });
 
             function triggerVoice() {
               vibrate();
