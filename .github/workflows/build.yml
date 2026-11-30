@@ -1,4 +1,4 @@
-name: Build SmartGlass Remote Pro v3.2
+name: Build SmartGlass Remote Pro v3.3
 
 on:
   workflow_dispatch:
@@ -64,8 +64,8 @@ jobs:
                   applicationId "com.remoon.smartglass"
                   minSdk 28
                   targetSdk 35
-                  versionCode 5
-                  versionName "3.2"
+                  versionCode 6
+                  versionName "3.3"
               }
               buildTypes {
                   release {
@@ -148,6 +148,7 @@ jobs:
           import dadb.AdbKeyPair;
           import dadb.Dadb;
           import java.io.File;
+          import java.io.InputStream;
           import java.io.OutputStream;
           import java.net.InetSocketAddress;
           import java.net.Socket;
@@ -275,13 +276,32 @@ jobs:
                   scoopOut = scoopSocket.getOutputStream();
                   connectedScoopIp = ip;
 
-                  // Real Handshake (request 998)
+                  // Background reader to drain STB responses so the session stays active
+                  final InputStream in = scoopSocket.getInputStream();
+                  new Thread(() -> {
+                      byte[] buf = new byte[1024];
+                      try {
+                          while (scoopSocket != null && !scoopSocket.isClosed()) {
+                              if (in.read(buf) == -1) break;
+                          }
+                      } catch (Exception ignored) {}
+                  }).start();
+
+                  // 1. Handshake (request 998)
                   String handshake = "<?xml version='1.0' encoding='UTF-8' standalone='yes' ?><Command request=\"998\"><data>M2101K6G</data><uuid>"
                           + clientUuid + "</uuid></Command>";
                   writeScoopPacket(handshake);
-                  Thread.sleep(250);
+                  Thread.sleep(500);
 
-                  // Start Keep-Alive Heartbeat (request 26 every 4s)
+                  // 2. Init Sequence (1012 -> 20 -> 19)
+                  writeScoopPacket("{\"request\":\"1012\"}");
+                  Thread.sleep(100);
+                  writeScoopPacket("{\"request\":\"20\"}");
+                  Thread.sleep(100);
+                  writeScoopPacket("{\"request\":\"19\"}");
+                  Thread.sleep(300);
+
+                  // 3. Keep-Alive Heartbeat (request 26 every 4s)
                   heartbeatTask = heartbeatExec.scheduleAtFixedRate(() -> {
                       try {
                           writeScoopPacket("{\"request\":\"26\"}");
@@ -831,5 +851,5 @@ jobs:
       - name: Upload APK
         uses: actions/upload-artifact@v4
         with:
-          name: SmartGlass-Pro-v3.2
+          name: SmartGlass-Pro-v3.3
           path: app/build/outputs/apk/debug/app-debug.apk
