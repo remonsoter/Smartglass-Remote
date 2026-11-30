@@ -78,7 +78,8 @@ jobs:
               }
               packaging {
                   resources {
-                      excludes += ['META-INF/INDEX.LIST', 'META-INF/io.netty.versions.properties']
+                      excludes += ['META-INF/INDEX.LIST', 'META-INF/io.netty.versions.properties', 'META-INF/DEPENDENCIES', 'META-INF/LICENSE*', 'META-INF/NOTICE*']
+                      pickFirsts += ['META-INF/**']
                   }
               }
           }
@@ -157,7 +158,6 @@ jobs:
               private static final Map<String, Integer> TIGER_NEC_CODES = new HashMap<>();
 
               static {
-                  // Standard Tiger T800 / GX6605S / Scoop NEC IR Command Codes (Address 0x00FF)
                   TIGER_NEC_CODES.put("POWER", 0x0A);
                   TIGER_NEC_CODES.put("MUTE", 0x0C);
                   TIGER_NEC_CODES.put("1", 0x01);
@@ -297,7 +297,6 @@ jobs:
 
                   @JavascriptInterface
                   public void sendScoopControl(String ip, String key) {
-                      // 1. Immediate Real IR Blast (Tiger/Scoop NEC Protocol)
                       if (irManager != null && irManager.hasIrEmitter()) {
                           Integer code = TIGER_NEC_CODES.get(key);
                           if (code != null) {
@@ -308,7 +307,6 @@ jobs:
                           notifyJs("تنبيه: الهاتف لا يدعم IR، جاري المحاولة عبر الشبكة...");
                       }
 
-                      // 2. Parallel TCP Socket attempt to GX/Sunplus Port 20000
                       executor.execute(() -> {
                           try (Socket socket = new Socket()) {
                               socket.connect(new InetSocketAddress(ip, 20000), 1200);
@@ -478,7 +476,6 @@ jobs:
                 <span id="statusText">جاهز • اضغط أي زرار لبدء ربط ADB / IR</span>
               </div>
 
-              <!-- TAB 0: FRESH TV (REAL ADB KEYEVENTS) -->
               <div class="page active" id="page0">
                 <div class="grid-2" style="margin-bottom:8px;">
                   <button class="btn" style="border-color:var(--purple);" onclick="runScene('SPOTIFY_HYMNS')">🎵 ترانيم سبوتيفاي + إطفاء الشاشة</button>
@@ -509,7 +506,6 @@ jobs:
                 <div class="grid-2" id="customButtonsGrid"></div>
               </div>
 
-              <!-- TAB 1: SCOOP RECEIVER (REAL NEC IR + TCP) -->
               <div class="page" id="page1">
                 <div class="grid-4" style="margin-bottom:8px;">
                   <button class="btn" onclick="sendScoop('VOD')">VOD</button>
@@ -575,7 +571,6 @@ jobs:
                 </div>
               </div>
 
-              <!-- TAB 2: TOUCHPAD & SEEK BAR -->
               <div class="page" id="page2">
                 <div class="glass" id="touchpad" style="height:220px;display:flex;align-items:center;justify-content:center;flex-direction:column;margin-bottom:10px;touch-action:none;">
                   <div style="font-size:28px;">🖱️</div>
@@ -595,7 +590,6 @@ jobs:
                 </div>
               </div>
 
-              <!-- TAB 3: SETTINGS & STUDIO -->
               <div class="page" id="page3">
                 <div class="glass" style="padding:12px;margin-bottom:10px;">
                   <strong style="font-size:13px;color:var(--cyan);">🎨 استوديو تخصيص الأزرار</strong>
@@ -636,7 +630,6 @@ jobs:
               </div>
             </div>
 
-            <!-- FLOATING KEYBOARD MODAL -->
             <div id="kbModal" class="glass" style="display:none;position:fixed;bottom:62px;left:12px;right:12px;padding:10px;z-index:60;background:rgba(15,23,42,0.95);">
               <div style="display:flex;gap:6px;">
                 <input id="tvTextInput" placeholder="اكتب النص لإرساله للشاشة..." style="margin:0;">
@@ -645,7 +638,6 @@ jobs:
               </div>
             </div>
 
-            <!-- FIXED BOTTOM DOCK -->
             <div class="bottom-dock">
               <button class="btn" onclick="toggleKeyboard()">⌨️ الكيبورد</button>
               <button class="btn" onclick="sendKey(4)">↩️ رجوع</button>
